@@ -432,6 +432,7 @@ function menu() {
     <button data-a="link">Abrir em outro computador ou celular</button>
     <button data-a="help">Como funciona</button>
     <button data-a="reset" class="danger">Sair da conta neste aparelho</button>
+    <p class="sheet-title">Versão ${VERSION}</p>
     <button data-a="close" class="secondary">Fechar</button></div>`;
   document.body.appendChild(sheet);
   sheet.onclick = async (e) => {
@@ -581,6 +582,26 @@ function renderUploads(onlyBars) {
     </div>`).join("")}</div>`;
   box.onclick = (e) => { const c = e.target.dataset.cancel; if (c != null) list[+c].ctrl.abort(); };
 }
+
+// ---------- atualização automática ----------
+// O ícone da Tela de Início pode ficar dias com a versão antiga na memória.
+// Ao abrir e ao voltar para o app, confere se há versão nova e recarrega.
+const VERSION = typeof __VERSION__ !== "undefined" ? __VERSION__ : "dev";
+async function checkUpdate() {
+  if (VERSION === "dev" || S.uploads.some((u) => u.state === "sending" || u.state === "waiting") || S.downloading) return;
+  try {
+    const html = await (await fetch(`./?nocache=${Date.now()}`, { cache: "no-store" })).text();
+    const m = html.match(/app\.js\?v=([a-z0-9]+)/);
+    if (m && m[1] !== VERSION) {
+      const key = "td.reloadedFor";
+      if (sessionStorage.getItem(key) === m[1]) return;   // evita laço
+      sessionStorage.setItem(key, m[1]);
+      location.replace(`${location.pathname}?v=${m[1]}`);   // URL nova: não usa o index.html em cache
+    }
+  } catch { /* sem rede: segue com a versão atual */ }
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") checkUpdate(); });
+checkUpdate();
 
 // ---------- início ----------
 window.addEventListener("beforeunload", (e) => {
