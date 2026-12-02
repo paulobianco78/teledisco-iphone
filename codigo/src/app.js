@@ -68,40 +68,87 @@ const busy = (msg) => `<main class="card center"><div class="spinner"></div><p i
 const setBusy = (msg) => { const b = $("#busy"); if (b) b.textContent = msg; };
 
 // ---------- configuração inicial (QR do PC) ----------
-function readSetupFromUrl() {
-  const m = location.hash.match(/setup=([A-Za-z0-9_-]+)/);
-  if (!m) return;
+// Código de conexão = base64url do JSON {i, h, c, a} que o PC põe no QR (#setup=...).
+function applySetupCode(code) {
+  const m = String(code).match(/(?:setup=)?([A-Za-z0-9_-]{20,})/);
+  if (!m) return false;
   try {
     const j = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(m[1].replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0))));
-    if (j.i && j.h) {
-      const old = LS.get("cfg");
-      if (!old || old.apiId !== String(j.i)) LS.del("session");
-      LS.set("cfg", { apiId: String(j.i), apiHash: j.h, channelId: j.c ? String(j.c) : "", accessHash: j.a ? String(j.a) : "" });
-    }
-  } catch { /* QR inválido */ }
-  // O link fica com o #setup de propósito: assim, “Adicionar à Tela de Início”
-  // cria um ícone que já abre configurado (o ícone tem armazenamento separado do Safari).
+    if (!j.i || !j.h) return false;
+    const old = LS.get("cfg");
+    if (!old || old.apiId !== String(j.i)) LS.del("session");
+    LS.set("cfg", { apiId: String(j.i), apiHash: j.h, channelId: j.c ? String(j.c) : "", accessHash: j.a ? String(j.a) : "" });
+    LS.set("setupCode", m[1]);
+    return true;
+  } catch { return false; }
+}
+function readSetupFromUrl() {
+  const m = location.hash.match(/setup=([A-Za-z0-9_-]+)/);
+  if (m && applySetupCode(m[1])) {
+    history.replaceState(null, "", location.pathname);
+    return true;
+  }
+  return false;
+}
+const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const standalone = () => navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
+
+/** No Safari, logo depois do QR: ensina a criar o ícone e copia o código para colar nele. */
+function installScreen() {
+  const code = LS.get("setupCode") || "";
+  return new Promise((resolve) => {
+    screen(`<main class="card">
+      <div class="logo"><img src="icon-192.png" alt=""></div>
+      <h1>Crie o ícone primeiro</h1>
+      <ol>
+        <li>Toque em <b>Copiar código</b> aqui embaixo.</li>
+        <li>Toque em <b>Compartilhar</b> (quadrado com seta, na barra do Safari) → <b>Adicionar à Tela de Início</b> → <b>Adicionar</b>.</li>
+        <li>Abra o <b>ícone TeleDisco</b> e toque em <b>Colar código</b>.</li>
+      </ol>
+      <button class="primary" id="copy">Copiar código</button>
+      <button class="link" id="here">Prefiro usar aqui no Safari mesmo</button></main>`);
+    $("#copy").onclick = async () => {
+      try { await navigator.clipboard.writeText(code); toast("Código copiado. Agora crie o ícone."); }
+      catch { prompt("Copie este código:", code); }
+    };
+    $("#here").onclick = () => resolve();
+  });
 }
 
 function setupScreen() {
+  const inApp = standalone();
   screen(`<main class="card">
     <div class="logo"><img src="icon-192.png" alt=""></div>
     <h1>TeleDisco</h1>
+    ${inApp ? `<p>Cole o <b>código de conexão</b> que você copiou no Safari:</p>` : `
     <p>Para começar, ligue o PC uma única vez:</p>
     <ol>
       <li>Abra o <b>TeleDisco</b> no PC.</li>
       <li>Clique em <b>Conectar iPhone</b>.</li>
       <li>Aponte a <b>câmera do iPhone</b> para o QR code e toque no link.</li>
     </ol>
-    <p class="muted">Já adicionou o ícone e caiu aqui? Apague o ícone, abra de novo o link do QR no Safari
-      e adicione o ícone a partir dessa página.</p>
-    <details><summary>Prefiro digitar os dados</summary>
+    <p class="muted">Ou cole aqui o código (ou o link) de conexão:</p>`}
+    <form id="c"><label>Código de conexão<textarea id="code" rows="3" autocapitalize="off" autocomplete="off" spellcheck="false"></textarea></label>
+      <button type="button" class="secondary" id="paste">Colar código</button>
+      <button class="primary">Continuar</button></form>
+    ${inApp ? `<p class="muted">Não tem o código? No PC, clique em <b>Conectar iPhone</b>, leia o QR com a câmera
+      e, na página que abrir no Safari, toque em <b>Copiar código</b>.</p>` : ""}
+    <details><summary>Prefiro digitar api_id e api_hash</summary>
       <p class="muted">Em <a href="https://my.telegram.org" target="_blank" rel="noopener">my.telegram.org</a>
       (com a conta secundária) → <i>API development tools</i>.</p>
       <form id="f"><label>api_id<input id="i" inputmode="numeric" required></label>
       <label>api_hash<input id="h" autocapitalize="off" autocomplete="off" required></label>
       <button class="primary">Continuar</button></form>
     </details></main>`);
+  const tryCode = (v) => {
+    if (applySetupCode(v)) { start(); return true; }
+    toast("Código inválido. Copie de novo na página do QR.", "err"); return false;
+  };
+  $("#paste").onclick = async () => {
+    try { const t = await navigator.clipboard.readText(); $("#code").value = t; tryCode(t); }
+    catch { $("#code").focus(); toast("Toque e segure no campo e escolha Colar."); }
+  };
+  $("#c").onsubmit = (e) => { e.preventDefault(); tryCode($("#code").value); };
   $("#f").onsubmit = (e) => {
     e.preventDefault();
     LS.set("cfg", { apiId: $("#i").value.trim(), apiHash: $("#h").value.trim() });
@@ -111,7 +158,8 @@ function setupScreen() {
 
 // ---------- fluxo principal ----------
 async function start() {
-  readSetupFromUrl();
+  const fresh = readSetupFromUrl();
+  if (fresh && isIOS() && !standalone()) await installScreen();
   const cfg = LS.get("cfg");
   if (!cfg?.apiId) return setupScreen();
   screen(busy("Conectando ao Telegram…"));
