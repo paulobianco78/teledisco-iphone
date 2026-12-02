@@ -79,7 +79,8 @@ function readSetupFromUrl() {
       LS.set("cfg", { apiId: String(j.i), apiHash: j.h, channelId: j.c ? String(j.c) : "", accessHash: j.a ? String(j.a) : "" });
     }
   } catch { /* QR inválido */ }
-  history.replaceState(null, "", location.pathname);
+  // O link fica com o #setup de propósito: assim, “Adicionar à Tela de Início”
+  // cria um ícone que já abre configurado (o ícone tem armazenamento separado do Safari).
 }
 
 function setupScreen() {
@@ -92,6 +93,8 @@ function setupScreen() {
       <li>Clique em <b>Conectar iPhone</b>.</li>
       <li>Aponte a <b>câmera do iPhone</b> para o QR code e toque no link.</li>
     </ol>
+    <p class="muted">Já adicionou o ícone e caiu aqui? Apague o ícone, abra de novo o link do QR no Safari
+      e adicione o ícone a partir dessa página.</p>
     <details><summary>Prefiro digitar os dados</summary>
       <p class="muted">Em <a href="https://my.telegram.org" target="_blank" rel="noopener">my.telegram.org</a>
       (com a conta secundária) → <i>API development tools</i>.</p>
