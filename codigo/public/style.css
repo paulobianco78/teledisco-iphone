@@ -73,3 +73,13 @@ details{margin-top:18px}summary{color:var(--accent);cursor:pointer}
 .sheet .panel button.danger{color:var(--danger)}
 form .secondary{width:100%;margin-top:10px}
 label textarea{font-size:15px;font-family:ui-monospace,Menlo,monospace;resize:none}
+#app{max-width:860px;margin:0 auto}
+.fab{max-width:860px;margin:0 auto}
+.list .more{background:none;color:var(--muted);font-size:22px;padding:6px 8px;flex:none}
+.list li.dim{opacity:.45}
+.moving{margin:0 16px 10px;padding:10px 14px;border-radius:12px;background:color-mix(in srgb,var(--accent) 15%,var(--card))}
+.sheet-title{margin:4px 4px 2px;color:var(--muted);font-size:14px;text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sheet .panel{max-width:860px;margin:0 auto}
+.editor{display:block;width:calc(100% - 32px);margin:0 16px;height:calc(100vh - 160px);font:14px/1.45 ui-monospace,Menlo,monospace;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--fg)}
+.bar .save{font-size:17px;font-weight:600}
+.wide{width:100%;margin-top:10px}

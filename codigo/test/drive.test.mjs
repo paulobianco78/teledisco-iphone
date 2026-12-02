@@ -3,6 +3,7 @@ import { Drive, setSqlDir } from "../src/drive.js"; import * as C from "../src/c
 setSqlDir("/home/user/tdweb/node_modules/sql.js/dist/");
 const chan = "/tmp/e2e/chan";
 class FakeStore {
+  async sendTextX() {}
   next() { const n = +fs.readFileSync(chan + "/next", "utf8"); fs.writeFileSync(chan + "/next", String(n + 1)); return n; }
   async download(m, off, len) { const fd = fs.openSync(`${chan}/${m}`, "r"); const b = Buffer.alloc(len); const r = fs.readSync(fd, b, 0, len, off); fs.closeSync(fd); return new Uint8Array(b.subarray(0, r)); }
   async uploadDocument(name, size, reader, caption, onBytes) {
@@ -32,7 +33,7 @@ await bad.load(fs.readFileSync(chan + "/snapshot.db"), []); if (bad.checkPasswor
 // envio: nome repetido + pasta nova + vazio
 const up1 = new File([orig], "a.txt"); // já existe "a.txt" -> vira "a (2).txt"
 const n1 = await d.upload(d.root, up1, () => {});
-const nova = d.newFolder(fotos, "Do iPhone");
+const nova = await d.newFolder(fotos, "Do iPhone");
 const vid = new File([fs.readFileSync("/tmp/rct/plain/Fotos 2026/Férias/vídeo grande.bin")], "vídeo.mov");
 await d.upload(nova, vid, () => {});
 await d.upload(d.root, new File([], "vazio2.txt"), () => {});
@@ -57,4 +58,30 @@ fs.mkdirSync("/tmp/rct/raw2/" + f3.enc + "/" + d3.list(f3).find((n) => n.name ==
 fs.writeFileSync(`/tmp/rct/raw2/${f3.enc}/${d3.list(f3).find((n) => n.name === "Do iPhone").enc}/${v3.enc}`, encV);
 const out = execFileSync("rclone", ["cat", "tc2:Fotos 2026/Do iPhone/vídeo.mov"], { env: { ...process.env, RCLONE_CONFIG: "/tmp/rct/rclone.conf" }, maxBuffer: 1e8 });
 if (!out.equals(fs.readFileSync("/tmp/rct/plain/Fotos 2026/Férias/vídeo grande.bin"))) throw new Error("rclone");
+// ---- v2: renomear, mover, substituir, lixeira, apagar de vez, pasta vazia
+let e = new Drive(st, keys); await e.load(fs.readFileSync(chan + "/snapshot.db"), inbox());
+const find = (dir, name) => e.list(dir).find((n) => n.name === name);
+const ef = find(e.root, "Fotos 2026");
+await e.rename(find(e.root, "a.txt"), "renomeado.txt");
+await e.move(find(e.root, "renomeado.txt"), ef);
+await e.replace(find(ef, "praia.jpg"), new File([Buffer.from("versão nova da praia")], "x.jpg"), () => {});
+await e.trash(find(e.root, "exato64k.bin"));
+await e.newFolder(e.root, "Vazia");
+await e.trash(find(ef, "Do iPhone"));                       // pasta inteira para a lixeira
+const lix = find(e.root, "Lixeira do TeleDisco");
+const apag = e.list(lix).find((n) => n.name.startsWith("exato64k (apagado"));
+if (!apag) throw new Error("lixeira local: " + e.list(lix).map((n) => n.name));
+await e.deleteForever(apag);
+const view = (d, dir, pre = "") => d.list(dir).flatMap((n) => [pre + n.name + (n.isDir ? "/" : ""), ...(n.isDir ? view(d, n, pre + "  ") : [])]);
+const before = view(e, e.root).join("\n");
+// outro aparelho vê o mesmo antes do PC importar
+let e2 = new Drive(st, keys); await e2.load(fs.readFileSync(chan + "/snapshot.db"), inbox());
+if (view(e2, e2.root).join("\n") !== before) throw new Error("overlay diferente:\n" + before + "\n---\n" + view(e2, e2.root).join("\n"));
+console.log(execFileSync("python3", ["/tmp/e2e/importer.py", chan]).toString().trim());
+let e3 = new Drive(st, keys); await e3.load(fs.readFileSync(chan + "/snapshot.db"), inbox());
+if (inbox().length) throw new Error("avisos v2 não apagados: " + inbox().length);
+if (view(e3, e3.root).join("\n") !== before) throw new Error("PC diferente:\n" + before + "\n---\n" + view(e3, e3.root).join("\n"));
+const p3 = e3.list(e3.list(e3.root).find((n) => n.name === "Fotos 2026")).find((n) => n.name === "praia.jpg");
+if (await (await e3.readAll(p3)).text() !== "versão nova da praia") throw new Error("substituir");
+console.log(before);
 console.log("TUDO OK: leitura, senha errada, envio, pendentes visíveis, importação no PC, rclone lê o envio");

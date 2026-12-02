@@ -4,7 +4,8 @@ import initSqlJs from "sql.js/dist/sql-wasm.js";
 import * as C from "./crypt.js";
 import { INBOX_TAG } from "./const.js";
 
-export const PART = 1900 * 1024 * 1024;       // mesmo limite por parte do PC
+export const PART = 1900 * 1024 * 1024;
+export const TRASH = "Lixeira do TeleDisco";       // mesmo limite por parte do PC
 const GROUP = 64;                              // blocos de 64 KB por leitura (~4 MB)
 
 let SQL, sqlDir = "";
@@ -51,38 +52,108 @@ export class Drive {
     this.root = nodes.get(1);
     if (!this.root) throw new Error("Índice vazio ou inválido");
     this.root.name = "";
-    let fid = -1;
-    this.pending = [];
-    for (const it of inbox) {
+    this.fid = -1;
+    this.byId = new Map();
+    this._reindex();
+    for (const it of [...inbox].sort((x, y) => x.id - y.id)) {
       let m;
       try { m = JSON.parse(it.text.slice(INBOX_TAG.length).trim()); } catch { continue; }
-      if (m.v !== 1) continue;
-      let dir = this.root;
-      for (const seg of m.dir) {
-        let child = dir.children.find((c) => c.enc === seg);
-        if (!child) {
-          child = { id: fid--, parent: dir.id, enc: seg, isDir: true, size: 0, mtime: m.mtime, parts: [], children: [], virtual: true };
-          dir.children.push(child);
-        }
-        dir = child;
-      }
-      // Já está no índice (o PC importou mas ainda não apagou o aviso)?
-      const same = dir.children.find((c) => !c.isDir && JSON.stringify(c.parts) === JSON.stringify(m.parts));
-      if (same) continue;
-      const enc = dir.children.some((c) => c.enc === m.name) ? m.alt : m.name;
-      const node = { id: fid--, parent: dir.id, enc, isDir: false, size: m.size, mtime: m.mtime,
-        parts: m.parts, children: [], pending: true, manifestId: it.id };
-      dir.children.push(node);
-      this.pending.push(node);
+      if (m.v === 1) { m.op = "put"; m.replace = false; }
+      else if (m.v !== 2) continue;
+      try { this._applyOp(m, it.id); } catch { /* aviso inválido: ignora */ }
     }
+    this._reindex();
+  }
+
+  _reindex() {
     this.byId = new Map();
     const walk = (n) => {
       this.byId.set(n.id, n);
-      if (n !== this.root) n.name = this.name(n.enc);
+      if (n !== this.root && n.name === undefined) n.name = this.name(n.enc);
       for (const ch of n.children) walk(ch);
     };
     walk(this.root);
   }
+
+  _node(parent, enc, isDir, extra = {}) {
+    const n = { id: this.fid--, parent: parent.id, enc, isDir, size: 0, mtime: Date.now() / 1000,
+      parts: [], children: [], ...extra };
+    n.name = this.name(enc);
+    parent.children.push(n);
+    this.byId.set(n.id, n);
+    return n;
+  }
+
+  _resolve(segs) {
+    let n = this.root;
+    for (const s of segs) {
+      if (!n || !n.isDir) return null;
+      n = n.children.find((c) => c.enc === s) || null;
+    }
+    return n;
+  }
+
+  _ensureDirs(segs, mtime) {
+    let dir = this.root;
+    for (const seg of segs) {
+      let child = dir.children.find((c) => c.enc === seg);
+      if (!child) child = this._node(dir, seg, true, { mtime: mtime || Date.now() / 1000, pending: true });
+      if (!child.isDir) return null;
+      dir = child;
+    }
+    return dir;
+  }
+
+  _detach(n) {
+    const p = this.byId.get(n.parent);
+    if (p) p.children = p.children.filter((c) => c !== n);
+  }
+
+  /** Aplica no que o app mostra uma mudança ainda não incorporada pelo PC
+   *  (mesmas regras do teledisco/inbox.py, inclusive "nunca sobrescrever"). */
+  _applyOp(m, msgId) {
+    if (m.op === "mkdir") { this._ensureDirs(m.path, m.mtime); return; }
+    if (m.op === "delete") { const n = this._resolve(m.path); if (n && n !== this.root) this._detach(n); return; }
+    if (m.op === "move") {
+      const n = this._resolve(m.from);
+      if (!n || n === this.root) return;
+      const parent = this._ensureDirs(m.to.slice(0, -1), m.mtime);
+      const enc = m.to[m.to.length - 1];
+      if (!parent || parent.children.some((c) => c.enc === enc && c !== n)) return;
+      for (let p = parent; p; p = this.byId.get(p.parent)) if (p === n) return;
+      this._detach(n);
+      n.parent = parent.id; n.enc = enc; n.name = this.name(enc); n.pending = true;
+      parent.children.push(n);
+      return;
+    }
+    if (m.op !== "put") return;
+    const dir = this._ensureDirs(m.dir, m.mtime);
+    if (!dir) return;
+    const same = (c) => !c.isDir && JSON.stringify(c.parts) === JSON.stringify(m.parts);
+    for (const enc of m.replace ? [m.name] : [m.name, m.alt]) {
+      const ex = dir.children.find((c) => c.enc === enc);
+      if (!ex) {
+        this._node(dir, enc, false, { size: m.size, mtime: m.mtime, parts: m.parts, pending: true, manifestId: msgId });
+        return;
+      }
+      if (same(ex)) return;
+      if (m.replace && !ex.isDir) {
+        Object.assign(ex, { size: m.size, mtime: m.mtime, parts: m.parts, pending: true });
+        return;
+      }
+    }
+  }
+
+  async _sendOp(m) {
+    m = { v: 2, mtime: Date.now() / 1000, ...m };
+    const text = `${INBOX_TAG} ${JSON.stringify(m)}`;
+    if (text.length > 4000) throw new Error("Caminho de pasta longo demais");
+    const id = await this.store.sendText(text);
+    this._applyOp(m, id);
+    return id;
+  }
+
+  segs(n) { return this.pathOf(n).map((x) => x.enc); }
 
   /** Confere a senha: os nomes da raiz precisam decifrar. */
   checkPassword() {
@@ -164,21 +235,69 @@ export class Drive {
     for (let i = 2; ; i++) if (!taken.has(`${base} (${i})${ext}`)) return `${base} (${i})${ext}`;
   }
 
-  /** Cria uma pasta só aqui no app; ela passa a existir no disco quando receber um arquivo. */
-  newFolder(dir, name) {
-    name = name.trim();
-    if (!name || name.includes("/")) throw new Error("Nome de pasta inválido");
-    if (dir.children.some((c) => c.name === name)) throw new Error("Já existe um item com esse nome");
-    const node = { id: -1e9 - this.byId.size, parent: dir.id, enc: C.encryptName(this.keys, name), name,
-      isDir: true, size: 0, mtime: Date.now() / 1000, parts: [], children: [], virtual: true };
-    dir.children.push(node);
-    this.byId.set(node.id, node);
-    return node;
+  checkName(dir, name, except) {
+    name = (name || "").trim();
+    if (!name || /[\\/:*?"<>|]/.test(name) || name === "." || name === "..") throw new Error("Nome inválido (não use / \\ : * ? \" < > |)");
+    if (dir.children.some((c) => c.name === name && c !== except)) throw new Error("Já existe um item com esse nome aqui");
+    return name;
+  }
+
+  async newFolder(dir, name) {
+    name = this.checkName(dir, name);
+    const segs = [...this.segs(dir), C.encryptName(this.keys, name)];
+    await this._sendOp({ op: "mkdir", path: segs });
+    return this._resolve(segs);
+  }
+
+  async rename(n, name) {
+    const parent = this.byId.get(n.parent);
+    name = this.checkName(parent, name, n);
+    if (name === n.name) return n;
+    await this._sendOp({ op: "move", from: this.segs(n), to: [...this.segs(parent), C.encryptName(this.keys, name)] });
+    return n;
+  }
+
+  async move(n, dest) {
+    for (let p = dest; p; p = this.byId.get(p.parent)) if (p === n) throw new Error("Não dá para mover uma pasta para dentro dela mesma");
+    if (dest.id === n.parent) return n;
+    const name = this.freeName(dest, n.name);
+    await this._sendOp({ op: "move", from: this.segs(n), to: [...this.segs(dest), C.encryptName(this.keys, name)] });
+    return n;
+  }
+
+  /** "Apagar" = mover para a Lixeira do TeleDisco (com data), nada some de vez. */
+  async trash(n) {
+    if (this.inTrash(n)) return this.deleteForever(n);
+    const trashName = TRASH;
+    let trash = this.root.children.find((c) => c.name === trashName && c.isDir);
+    const tseg = trash ? trash.enc : C.encryptName(this.keys, trashName);
+    if (!trash) await this._sendOp({ op: "mkdir", path: [tseg] });
+    trash = this._resolve([tseg]);
+    const d = new Date(), z = (x) => String(x).padStart(2, "0");
+    const stamp = `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())} ${z(d.getHours())}h${z(d.getMinutes())}`;
+    const dot = n.isDir ? -1 : n.name.lastIndexOf(".");
+    const base = dot > 0 ? `${n.name.slice(0, dot)} (apagado ${stamp})${n.name.slice(dot)}` : `${n.name} (apagado ${stamp})`;
+    const name = this.freeName(trash, base);
+    await this._sendOp({ op: "move", from: this.segs(n), to: [tseg, C.encryptName(this.keys, name)] });
+  }
+
+  inTrash(n) {
+    const top = this.pathOf(n)[0];
+    return !!top && top.name === TRASH && top !== n;
+  }
+
+  async deleteForever(n) {
+    await this._sendOp({ op: "delete", path: this.segs(n) });
+  }
+
+  /** Substitui o conteúdo de um arquivo (nova versão), mantendo nome e pasta. */
+  replace(n, file, onProgress, signal) {
+    return this.upload(this.byId.get(n.parent), file, onProgress, signal, n);
   }
 
   /** Envia um File do iPhone para a pasta `dir`. */
-  async upload(dir, file, onProgress, signal) {
-    const name = this.freeName(dir, file.name || "arquivo");
+  async upload(dir, file, onProgress, signal, target) {
+    const name = target ? target.name : this.freeName(dir, file.name || "arquivo");
     const dot = name.lastIndexOf(".");
     const stamp = new Date().toISOString().replace(/\D/g, "").slice(0, 14);
     const rnd = Math.random().toString(36).slice(2, 6);
@@ -219,16 +338,9 @@ export class Drive {
           (k) => { sent += k; onProgress?.(sent, encSize); }, signal);
         parts.push([msg, size]);
       }
-      const manifest = { v: 1, id, dir: dirSegs, name: C.encryptName(this.keys, name),
-        alt: C.encryptName(this.keys, alt), size: encSize, parts, mtime: Date.now() / 1000 };
-      const text = `${INBOX_TAG} ${JSON.stringify(manifest)}`;
-      if (text.length > 4000) throw new Error("Caminho de pasta longo demais para enviar");
-      const manifestId = await this.store.sendText(text);
-      const node = { id: -2e9 - this.byId.size, parent: dir.id, enc: manifest.name, name, isDir: false,
-        size: encSize, mtime: manifest.mtime, parts, children: [], pending: true, manifestId };
-      dir.children.push(node);
-      this.byId.set(node.id, node);
-      for (const d of this.pathOf(dir)) d.virtual = false;
+      await this._sendOp({ op: "put", id, dir: dirSegs, name: C.encryptName(this.keys, name),
+        alt: C.encryptName(this.keys, alt), size: encSize, parts, replace: !!target });
+      const node = target || dir.children.find((c) => c.name === name && !c.isDir);
       return node;
     } catch (e) {
       try { await this.store.deleteMessages(parts.map(([m]) => m)); } catch { /* fica órfão */ }

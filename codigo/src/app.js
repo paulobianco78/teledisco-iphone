@@ -203,6 +203,7 @@ async function login() {
 async function unlock() {
   let keys = LS.get("keys");
   if (keys) keys = { dataKey: unhex(keys.d), nameKey: unhex(keys.n), nameTweak: unhex(keys.t) };
+  else if (drive?.keys) keys = drive.keys;   // atualizar sem pedir a senha de novo
   let indexBytes;
   try {
     screen(busy("Baixando a lista de arquivos…"));
@@ -241,9 +242,9 @@ function askPassword() {
     screen(`<main class="card">
       <div class="logo"><img src="icon-192.png" alt=""></div>
       <h1>Senha de criptografia</h1>
-      <p class="muted">A mesma que você escolheu no TeleDisco do PC. Ela não sai deste iPhone.</p>
+      <p class="muted">A mesma que você escolheu no TeleDisco do PC. Ela não sai deste aparelho.</p>
       <form id="f"><label>Senha<input id="v" type="password" autocomplete="current-password" required></label>
-      <label class="check"><input id="r" type="checkbox" checked> Lembrar neste iPhone</label>
+      <label class="check"><input id="r" type="checkbox" ${isIOS() || standalone() ? "checked" : ""}> Lembrar neste aparelho</label>
       <button class="primary">Abrir</button></form></main>`);
     $("#f").onsubmit = (e) => { e.preventDefault(); resolve({ value: $("#v").value, remember: $("#r").checked }); };
   });
@@ -252,7 +253,7 @@ function askPassword() {
 function errorScreen(title, msg) {
   screen(`<main class="card"><h1>${esc(title)}</h1><p>${esc(msg)}</p>
     <button class="primary" id="retry">Tentar de novo</button>
-    <button class="link danger" id="reset">Começar do zero neste iPhone</button></main>`);
+    <button class="link danger" id="reset">Começar do zero neste aparelho</button></main>`);
   $("#retry").onclick = () => { tg = null; start(); };
   $("#reset").onclick = resetAll;
 }
@@ -299,6 +300,7 @@ function browse() {
   const crumbs = [`<button data-go="1">TeleDisco</button>`]
     .concat(path.map((d) => `<button data-go="${d.id}">${esc(d.name)}</button>`)).join("<span>›</span>");
   const age = indexDate ? `Lista do PC de ${fmtDate(indexDate.getTime() / 1000)}` : "";
+  const mv = S.moving;
   screen(`
     <header class="bar">
       ${cwd === drive.root ? `<span class="title">TeleDisco</span>` : `<button class="back" id="up">‹ Voltar</button>`}
@@ -307,39 +309,119 @@ function browse() {
       <button class="icon" id="menu" title="Opções" aria-label="Opções">⋯</button>
     </header>
     <nav class="crumbs">${crumbs}</nav>
+    ${mv ? `<div class="moving">Movendo <b>${esc(mv.name)}</b>. Abra a pasta de destino e toque em <b>Mover para cá</b>.</div>` : ""}
     <ul class="list">${items.map((n) => `
-      <li data-id="${n.id}">
+      <li data-id="${n.id}" class="${mv === n ? "dim" : ""}">
         <span class="ic">${ICONS[kind(n)]}</span>
         <span class="nm"><b>${esc(n.name)}</b>
-          <small>${n.isDir ? (n.virtual ? "pasta nova (vazia)" : `${drive.list(n).length} ${drive.list(n).length === 1 ? "item" : "itens"}`) :
+          <small>${n.isDir ? `${drive.list(n).length} ${drive.list(n).length === 1 ? "item" : "itens"}` :
             `${fmtSize(drive.plainSize(n))} · ${fmtDate(n.mtime)}`}${n.pending ? ` · <i class="pend">aguardando o PC</i>` : ""}</small></span>
-        <span class="chev">${n.isDir ? "›" : ""}</span>
+        ${mv ? (n.isDir ? `<span class="chev">›</span>` : "") : `<button class="more" data-more="${n.id}" aria-label="Ações">⋯</button>`}
       </li>`).join("") || `<li class="empty">Pasta vazia</li>`}
     </ul>
     <p class="foot muted">${esc(age)}</p>
     <div id="uploads"></div>
-    <div class="fab">
+    <div class="fab">${mv ? `
+      <button id="mv-cancel" class="secondary">Cancelar</button>
+      <button id="mv-here" class="primary">Mover para cá</button>` : `
       <button id="mk" class="secondary">＋ Pasta</button>
-      <button id="up-btn" class="primary">⬆ Enviar</button>
+      <button id="up-btn" class="primary">⬆ Enviar</button>`}
     </div>
     <input id="files" type="file" multiple hidden>`);
   renderUploads();
   $("#up")?.addEventListener("click", () => { cwd = drive.byId.get(cwd.parent) || drive.root; browse(); });
   $(".crumbs").onclick = (e) => { const b = e.target.closest("[data-go]"); if (b) { cwd = drive.byId.get(+b.dataset.go); browse(); } };
   $(".list").onclick = (e) => {
+    const more = e.target.closest("[data-more]");
+    if (more) { e.stopPropagation(); return actions(drive.byId.get(+more.dataset.more)); }
     const li = e.target.closest("li[data-id]"); if (!li) return;
     const n = drive.byId.get(+li.dataset.id);
-    if (n.isDir) { cwd = n; browse(); } else openFile(n);
+    if (n.isDir) { if (mv !== n) { cwd = n; browse(); } } else if (!mv) openFile(n);
   };
   $("#refresh").onclick = () => unlock();
   $("#menu").onclick = menu;
+  if (mv) {
+    $("#mv-cancel").onclick = () => { S.moving = null; browse(); };
+    $("#mv-here").onclick = () => run(async () => { await drive.move(mv, cwd); S.moving = null; }, "Movido.");
+    return;
+  }
   $("#mk").onclick = () => {
     const name = prompt("Nome da nova pasta:");
-    if (!name) return;
-    try { cwd = drive.newFolder(cwd, name); browse(); toast("Pasta criada. Envie um arquivo para ela aparecer no PC."); } catch (e) { toast(e.message, "err"); }
+    if (name) run(async () => { cwd = await drive.newFolder(cwd, name); }, "Pasta criada.");
   };
   $("#up-btn").onclick = () => $("#files").click();
   $("#files").onchange = (e) => { for (const f of e.target.files) enqueueUpload(cwd, f); e.target.value = ""; };
+}
+
+/** Roda uma mudança (renomear, mover...), mostra o resultado e redesenha. */
+async function run(fn, okMsg) {
+  try {
+    await fn();
+    browse();
+    if (okMsg) toast(`${okMsg} Vai para o PC na próxima vez que o TeleDisco abrir lá.`);
+  } catch (e) { toast(friendly(e), "err"); }
+}
+
+function sheet(title, buttons) {
+  const el = document.createElement("div");
+  el.className = "sheet";
+  el.innerHTML = `<div class="panel">${title ? `<p class="sheet-title">${esc(title)}</p>` : ""}${buttons.map((b, i) =>
+    `<button data-i="${i}" class="${b.cls || ""}">${esc(b.label)}</button>`).join("")}
+    <button data-i="-1" class="secondary">Fechar</button></div>`;
+  document.body.appendChild(el);
+  el.onclick = (e) => {
+    const i = e.target.dataset.i;
+    if (i === undefined && e.target !== el) return;
+    el.remove();
+    if (i !== undefined && +i >= 0) buttons[+i].fn();
+  };
+}
+
+function actions(n) {
+  const trash = drive.inTrash(n);
+  const btns = [];
+  if (!n.isDir) btns.push({ label: "Abrir", fn: () => openFile(n) });
+  btns.push({ label: "Renomear", fn: () => {
+    const name = prompt("Novo nome:", n.name);
+    if (name && name !== n.name) run(() => drive.rename(n, name), "Renomeado.");
+  } });
+  btns.push({ label: trash ? "Restaurar / mover para…" : "Mover para…", fn: () => { S.moving = n; cwd = trash ? drive.root : cwd; browse(); } });
+  if (!n.isDir) {
+    btns.push({ label: "Substituir por outro arquivo…", fn: () => pickReplace(n) });
+    if (kind(n) === "text" && drive.plainSize(n) < 1e6) btns.push({ label: "Editar texto", fn: () => editText(n) });
+  }
+  if (trash) btns.push({ label: "Apagar de vez", cls: "danger", fn: () => {
+    if (confirm(`Apagar "${n.name}" para sempre? Não dá para desfazer.`)) run(() => drive.deleteForever(n), "Apagado de vez.");
+  } });
+  else btns.push({ label: "Apagar (vai para a Lixeira)", cls: "danger", fn: () => {
+    if (confirm(`Mover "${n.name}" para a Lixeira do TeleDisco?`)) run(() => drive.trash(n), "Movido para a Lixeira do TeleDisco.");
+  } });
+  sheet(n.name, btns);
+}
+
+function pickReplace(n) {
+  const inp = document.createElement("input");
+  inp.type = "file";
+  inp.onchange = () => { const f = inp.files[0]; if (f) enqueueUpload(drive.byId.get(n.parent), f, n); };
+  inp.click();
+}
+
+async function editText(n) {
+  let text;
+  try {
+    screen(busy("Abrindo…"));
+    text = await (await drive.readAll(n)).text();
+  } catch (e) { toast(friendly(e), "err"); return browse(); }
+  screen(`<header class="bar"><button class="back" id="cancel">‹ Cancelar</button><span class="title small">${esc(n.name)}</span>
+    <span class="spacer"></span><button class="icon save" id="save">Salvar</button></header>
+    <textarea id="ed" class="editor" spellcheck="false"></textarea>`);
+  $("#ed").value = text;
+  $("#cancel").onclick = () => browse();
+  $("#save").onclick = () => {
+    const f = new File([$("#ed").value], n.name, { type: "text/plain" });
+    enqueueUpload(drive.byId.get(n.parent), f, n);
+    browse();
+  };
 }
 
 function menu() {
@@ -347,8 +429,9 @@ function menu() {
   sheet.className = "sheet";
   sheet.innerHTML = `<div class="panel">
     <button data-a="lock">Bloquear (pedir a senha de novo)</button>
+    <button data-a="link">Abrir em outro computador ou celular</button>
     <button data-a="help">Como funciona</button>
-    <button data-a="reset" class="danger">Sair da conta neste iPhone</button>
+    <button data-a="reset" class="danger">Sair da conta neste aparelho</button>
     <button data-a="close" class="secondary">Fechar</button></div>`;
   document.body.appendChild(sheet);
   sheet.onclick = async (e) => {
@@ -357,11 +440,36 @@ function menu() {
     sheet.remove();
     if (a === "lock") { LS.del("keys"); drive = null; unlock(); }
     if (a === "reset") resetAll();
+    if (a === "link") shareLink();
     if (a === "help") alert(
       "• Você vê a lista de arquivos que o PC enviou ao Telegram (atualizada a cada 10 min enquanto o TeleDisco está aberto, e ao fechar).\n\n" +
       "• Arquivos enviados daqui ficam no Telegram na hora e aparecem marcados “aguardando o PC”. Na próxima vez que o TeleDisco abrir no PC, eles entram na unidade.\n\n" +
-      "• Tudo é cifrado e decifrado neste iPhone com a sua senha. Mantenha esta tela aberta durante envios e downloads grandes.");
+      "• Tudo é cifrado e decifrado neste aparelho com a sua senha. Mantenha esta tela aberta durante envios e downloads grandes.");
   };
+}
+
+function setupLink() {
+  const c = LS.get("cfg") || {};
+  const json = JSON.stringify({ i: Number(c.apiId) || c.apiId, h: c.apiHash, c: c.channelId || "", a: c.accessHash || "" });
+  const b64 = btoa(String.fromCharCode(...new TextEncoder().encode(json))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return `${location.origin}${location.pathname}#setup=${b64}`;
+}
+
+function shareLink() {
+  const url = setupLink();
+  screen(`<main class="card"><h1>Abrir em outro aparelho</h1>
+    <p>Abra este link no navegador do outro computador (Chrome, Edge, Safari…). Lá, entre com o telefone
+    da conta secundária e digite a senha de criptografia.</p>
+    <p class="muted">O link leva só o acesso ao app do Telegram (api_id/api_hash) e o canal, sem senhas.
+    Mesmo assim, mande só para você mesmo (por exemplo, por e-mail para você).</p>
+    <label>Link<textarea id="lnk" rows="4" readonly></textarea></label>
+    <button class="primary" id="cp">Copiar link</button>
+    ${navigator.share ? `<button class="secondary wide" id="sh">Enviar…</button>` : ""}
+    <button class="link" id="bk">Voltar</button></main>`);
+  $("#lnk").value = url;
+  $("#cp").onclick = async () => { try { await navigator.clipboard.writeText(url); toast("Link copiado."); } catch { $("#lnk").select(); } };
+  $("#sh")?.addEventListener("click", () => navigator.share({ title: "TeleDisco", url }).catch(() => {}));
+  $("#bk").onclick = () => browse();
 }
 
 // ---------- abrir / salvar ----------
@@ -426,8 +534,8 @@ async function openFile(n) {
 }
 
 // ---------- envios ----------
-function enqueueUpload(dir, file) {
-  S.uploads.push({ dir, file, state: "waiting", sent: 0, total: C.encryptedSize(file.size), ctrl: new AbortController() });
+function enqueueUpload(dir, file, target) {
+  S.uploads.push({ dir, file, target, state: "waiting", sent: 0, total: C.encryptedSize(file.size), ctrl: new AbortController() });
   renderUploads();
   pumpUploads();
 }
@@ -440,7 +548,7 @@ async function pumpUploads() {
     for (let u; (u = S.uploads.find((x) => x.state === "waiting"));) {
       u.state = "sending"; renderUploads();
       try {
-        const node = await drive.upload(u.dir, u.file, (s, t) => { u.sent = s; u.total = t; renderUploads(true); }, u.ctrl.signal);
+        const node = await drive.upload(u.dir, u.file, (s, t) => { u.sent = s; u.total = t; renderUploads(true); }, u.ctrl.signal, u.target);
         u.state = "done"; u.name = node.name;
         if (cwd === u.dir) browse();
       } catch (e) {
@@ -467,7 +575,7 @@ function renderUploads(onlyBars) {
   }
   if (!list.length) { box.innerHTML = ""; return; }
   box.innerHTML = `<div class="ups"><b>Envios</b> <small class="muted">mantenha esta tela aberta</small>${list.map((u, i) => `
-    <div class="up" data-u="${i}"><span>${esc(u.file.name)}</span>
+    <div class="up" data-u="${i}"><span>${esc(u.target ? u.target.name + " (nova versão)" : u.file.name)}</span>
       <small>${{ waiting: "na fila", sending: "enviando…", done: "enviado ✓ (aparece no PC quando ele abrir)", error: "erro: " + esc(u.error), canceled: "cancelado" }[u.state]}</small>
       ${u.state === "sending" ? `<div class="meter"><i style="width:${Math.floor((u.sent / u.total) * 100)}%"></i></div><button class="link" data-cancel="${i}">cancelar</button>` : ""}
     </div>`).join("")}</div>`;
